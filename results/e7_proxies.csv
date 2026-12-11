@@ -1,0 +1,11 @@
+model,attribute,young_minus_older
+gbm,checking,0.2458940095321659
+gbm,housing,0.09452708906207036
+gbm,credit_history,0.07210121975204857
+gbm,employment,0.06641745996069638
+gbm,savings,0.03470623512602894
+logit,checking,0.20857698096207503
+logit,housing,0.12152090560064308
+logit,credit_history,0.08941213755704108
+logit,employment,0.06501472189127039
+logit,telephone,0.05350204764197972

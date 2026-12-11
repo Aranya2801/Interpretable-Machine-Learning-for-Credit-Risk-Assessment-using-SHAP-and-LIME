@@ -1,0 +1,22 @@
+| attribute | truth | best_value_reference | lime | lime_nodisc |
+|---|---|---|---|---|
+| checking | 0.75 | 0.81 | 0.62 | 0.72 |
+| installment_rate | 0.48 | 0.55 | 0.47 | 0.11 |
+| savings | 0.44 | 0.62 | 0.65 | 0.70 |
+| purpose | 0.32 | 0.39 | 0.28 | 0.29 |
+| personal_status | 0.29 | 0.04 | 0.12 | 0.17 |
+| duration | 0.29 | 0.34 | 0.31 | 0.21 |
+| credit_history | 0.25 | 0.36 | 0.19 | 0.31 |
+| other_plans | 0.23 | 0.04 | 0.14 | 0.17 |
+| amount | 0.20 | 0.14 | 0.23 | 0.14 |
+| housing | 0.17 | 0.01 | 0.05 | 0.07 |
+| employment | 0.14 | 0.09 | 0.04 | 0.05 |
+| age | 0.14 | 0.37 | 0.06 | 0.02 |
+| property | 0.10 | 0.00 | 0.02 | 0.04 |
+| n_dependents | 0.07 | 0.00 | 0.10 | 0.01 |
+| telephone | 0.05 | 0.00 | 0.04 | 0.10 |
+| n_credits | 0.03 | 0.01 | 0.06 | 0.01 |
+| residence_since | 0.01 | 0.00 | 0.00 | 0.00 |
+| other_debtors | 0.01 | 0.02 | 0.01 | 0.04 |
+| job | 0.00 | 0.00 | 0.00 | 0.00 |
+| foreign_worker | 0.00 | 0.21 | 0.63 | 0.86 |

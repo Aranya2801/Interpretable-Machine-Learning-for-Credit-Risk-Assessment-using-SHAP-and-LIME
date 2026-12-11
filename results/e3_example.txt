@@ -1,0 +1,28 @@
+applicant row 44, GBM P(bad) = 0.52
+
+tree_shap        : loan duration; checking account; other installment plans; installment rate
+permutation_shap : loan duration; checking account; other installment plans; installment rate
+lime             : checking account; loan duration; loan amount; savings
+lime_nodisc      : checking account; loan duration; savings; other debtors
+
+applicant:
+  checking account: < 0 DM
+  loan duration: 48 months
+  credit history: critical account
+  loan purpose: used car
+  loan amount: 6143 DM
+  savings: < 100 DM
+  employment length: >= 7 yrs
+  installment rate: 4
+  personal status/sex: female div/sep/mar
+  other debtors: none
+  years at residence: 4
+  property: none known
+  age: 58 years
+  other installment plans: stores
+  housing: free
+  existing credits: 2
+  job: unskilled res
+  dependents: 1
+  telephone: no
+  foreign worker: yes
