@@ -1,0 +1,9 @@
+cff-version: 1.2.0
+message: "If you use this code or the results, please cite it as below."
+title: "Can you trust SHAP and LIME to write a credit decline letter? Experiments on German Credit"
+authors:
+  - family-names: Ghosh
+    given-names: Aranya
+version: 0.2.0
+license: MIT
+repository-code: "https://github.com/Aranya2801/Interpretable-Machine-Learning-for-Credit-Risk-Assessment-using-SHAP-and-LIME"
