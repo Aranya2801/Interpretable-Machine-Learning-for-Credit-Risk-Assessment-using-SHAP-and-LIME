@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,7 +7,8 @@ name = "creditxai"
 version = "0.2.0"
 description = "How far can SHAP and LIME reason codes be trusted for credit decisions? Experiments on German Credit."
 readme = "README.md"
-license = { file = "LICENSE" }
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [{ name = "Aranya Ghosh" }]
 requires-python = ">=3.10"
 dependencies = [
@@ -29,7 +30,11 @@ packages = ["creditxai"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-filterwarnings = ["ignore::UserWarning:shap"]
+filterwarnings = [
+    "ignore::UserWarning:shap",
+    # shap's own colour maps, nothing to do with this code
+    "ignore::PendingDeprecationWarning:shap",
+]
 
 [tool.ruff]
 line-length = 110
