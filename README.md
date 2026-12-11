@@ -1,738 +1,273 @@
-<div align="center">
+# Can you trust SHAP and LIME to write a credit decline letter?
 
-<img src="banner.png" alt="Credit Risk XAI Banner" width="100%"/>
+![tests](https://github.com/Aranya2801/Interpretable-Machine-Learning-for-Credit-Risk-Assessment-using-SHAP-and-LIME/actions/workflows/tests.yml/badge.svg)
 
-<br/>
+When a lender turns down a loan application in the US, the applicant has to be told the principal reasons (ECOA / Regulation B, and FCRA when a credit score is involved). With a scorecard those reasons fall straight out of the points table. With a gradient boosted model, people reach for SHAP or LIME, take the top few features and put them in the letter.
 
-# 🏦 Interpretable ML for Credit Risk Assessment
-### *SHAP · LIME · DiCE · Fairlearn · AIF360 · MLflow · Evidently AI*
+This repo checks whether that is a sound thing to do. It uses the German Credit data (1000 applicants, 20 attributes) and asks:
 
-<br/>
+1. Does a black-box model beat logistic regression here at all?
+2. On a model where the true attributions are known, how close do LIME and sampled SHAP get?
+3. On a gradient boosted model, do SHAP and LIME name the same reasons for the same applicant?
+4. If you rerun LIME with another random seed, do the reasons change?
+5. If the bank retrains the model on a slightly different sample, do the reasons change?
+6. Are the named reasons the ones that actually drive the decline?
+7. Does dropping age and sex from the inputs remove the age effect?
 
-[![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://python.org)
-[![License](https://img.shields.io/badge/License-MIT-22c55e?style=for-the-badge)](LICENSE)
-[![Streamlit](https://img.shields.io/badge/Streamlit-1.33-FF4B4B?style=for-the-badge&logo=streamlit&logoColor=white)](https://streamlit.io)
-[![XGBoost](https://img.shields.io/badge/XGBoost-2.0-189AB4?style=for-the-badge)](https://xgboost.readthedocs.io)
-[![MLflow](https://img.shields.io/badge/MLflow-2.12-0194E2?style=for-the-badge&logo=mlflow&logoColor=white)](https://mlflow.org)
-[![Docker](https://img.shields.io/badge/Docker-Ready-2496ED?style=for-the-badge&logo=docker&logoColor=white)](https://docker.com)
-[![FastAPI](https://img.shields.io/badge/FastAPI-0.111-009688?style=for-the-badge&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com)
+Everything is computed at the level of the 20 original attributes ("checking account status"), not one-hot columns, because that is the level a decline letter talks about. A "reason code" here means one of the four attributes with the largest positive push towards default. Four because the Regulation B commentary says more than four reasons is unlikely to help the applicant.
 
-<br/>
+An earlier version of this repo had only a README describing a much bigger platform (dashboard, API, drift monitoring, four datasets) with results that had never been produced. None of that code existed. I deleted it and kept the part I could do properly. Every number below comes from the scripts in `experiments/` and is saved in `results/`.
 
-[![CI/CD](https://img.shields.io/github/actions/workflow/status/your-org/credit-risk-xai/ci.yml?label=CI%2FCD&style=flat-square)](https://github.com/your-org/credit-risk-xai/actions)
-[![codecov](https://img.shields.io/codecov/c/github/your-org/credit-risk-xai?style=flat-square)](https://codecov.io/gh/your-org/credit-risk-xai)
-[![Stars](https://img.shields.io/github/stars/your-org/credit-risk-xai?style=flat-square)](https://github.com/your-org/credit-risk-xai/stargazers)
-[![Issues](https://img.shields.io/github/issues/your-org/credit-risk-xai?style=flat-square)](https://github.com/your-org/credit-risk-xai/issues)
+## Setup
 
-<br/>
+- Data: Statlog German Credit, original UCI file, in `data/` (see `data/README.md` for the source, checksum and some known problems with the coding).
+- Models: L2 logistic regression on one-hot attributes (`logit`), and LightGBM with native categorical splits and small trees (`gbm`). A random forest appears only in E1.
+- Decision rule: decline if P(bad) > 1/6. That comes from the cost matrix shipped with the data (accepting a bad loan costs 5, rejecting a good one costs 1). It declines a lot of people, about 62-65%, which is what that cost matrix implies.
+- Explainers, all returning one value per attribute:
+  - `exact_shap`: closed-form interventional SHAP for the logistic model. The model is additive in the attributes, so each attribute's Shapley value is its own term minus its average over 100 background applicants. This is the ground truth in E2.
+  - `tree_shap`: TreeSHAP (path-dependent) for the GBM, via LightGBM's `pred_contrib`. A test checks it equals `shap.TreeExplainer`.
+  - `permutation_shap`: interventional SHAP for any model, `shap.PermutationExplainer`, 500 evaluations, same 100 background rows.
+  - `lime`: `LimeTabularExplainer` with default settings (quartile discretisation, kernel width 0.75 * sqrt(20)), 5000 samples.
+  - `lime_nodisc`: LIME without discretisation. Numeric attributions are weight times the scaled value, so they are relative to the training mean like SHAP.
+- Agreement metrics follow Krishna et al. (2022): top-k feature agreement, sign agreement, Spearman correlation of |attribution| ranks. On top of that, the Jaccard overlap of the two sets of four reasons and whether the first reason matches.
 
-**A production-grade, research-quality Explainable AI platform for credit risk assessment.**  
-Built to meet regulatory standards (GDPR · EU AI Act · FCRA · ECOA) while delivering  
-state-of-the-art predictive performance and full algorithmic transparency.
+One thing I ran into: shap's interventional `TreeExplainer` fails its own additivity check on LightGBM models with categorical splits (shap 0.54.1). That is why the interventional values for the GBM come from the permutation explainer.
 
-<br/>
+## E1: the black box doesn't buy much
 
-[🚀 Live Demo](#demo) · [📖 Documentation](#documentation) · [🎓 Research](#research) · [🐛 Report Bug](https://github.com/your-org/credit-risk-xai/issues)
+`experiments/e1_models.py`, 10 x 5-fold repeated stratified CV.
 
-</div>
+| model | AUC | AUC sd | Brier | cost per applicant | decline rate |
+|---|---|---|---|---|---|
+| logit | 0.789 | 0.031 | 0.164 | 0.542 | 0.652 |
+| gbm | 0.793 | 0.033 | 0.162 | 0.534 | 0.615 |
+| gbm, LightGBM defaults | 0.772 | 0.033 | 0.178 | 0.630 | 0.462 |
+| random forest | 0.798 | 0.033 | 0.160 | 0.553 | 0.682 |
 
----
+The tuned GBM is 0.004 AUC better than logistic regression. With the Nadeau-Bengio corrected t-test (the plain paired t-test is far too optimistic with overlapping CV training sets) that difference has p = 0.58, and the cost difference p = 0.78. LightGBM with default settings is worse than the logit on cost (p = 0.04). With 1000 rows there is not much nonlinearity to find. This is in line with the large credit scoring benchmark of Lessmann et al. (2015), where the gains of complex models over logistic regression were real but small.
 
-## 📋 Table of Contents
+So on this data the first answer to "how do I explain my GBM" is "use the logistic regression". The rest of the experiments ask what you get if you use the GBM anyway.
 
-- [✨ Features](#-features)
-- [🏗️ Architecture](#️-architecture)
-- [📊 Datasets](#-datasets)
-- [🤖 Models](#-models)
-- [🧠 Explainability](#-explainability)
-- [⚖️ Fairness](#️-fairness)
-- [📡 Monitoring](#-monitoring)
-- [🚀 Quick Start](#-quick-start)
-- [🐳 Docker Deployment](#-docker-deployment)
-- [☁️ Cloud Deployment](#️-cloud-deployment)
-- [🔬 Research](#-research)
-- [📈 Results](#-results)
-- [🗂️ Project Structure](#️-project-structure)
-- [🤝 Contributing](#-contributing)
-- [📄 License](#-license)
-- [📚 Citation](#-citation)
+![e1](results/e1_auc.png)
 
----
+## E2: checking LIME against a known answer
 
-## ✨ Features
+`experiments/e2_ground_truth.py`. Logistic regression, 5-fold CV, all 643 applicants the model declines in their test fold. Exact SHAP is the reference.
 
-<table>
-<tr>
-<td>
+| method | top-4 feature agreement | reason Jaccard | top reason matches | numeric attrs in top 4 | LIME R² |
+|---|---|---|---|---|---|
+| exact SHAP | 1.00 | 1.00 | 1.00 | 0.33 | |
+| permutation SHAP | 1.00 | 1.00 | 1.00 | 0.33 | |
+| best-value reference | 0.54 | 0.59 | 0.69 | 0.35 | |
+| LIME (default) | 0.56 | 0.57 | 0.63 | 0.45 | 0.45 |
+| LIME, kernel width 1 | 0.63 | 0.71 | 0.64 | 0.44 | 0.50 |
+| LIME, kernel width 10 | 0.56 | 0.58 | 0.63 | 0.45 | 0.45 |
+| LIME, kernel width 100 | 0.56 | 0.58 | 0.63 | 0.44 | 0.45 |
+| LIME, no discretisation | 0.55 | 0.50 | 0.65 | 0.09 | 0.58 |
 
-### 🤖 ML Pipeline
-- 6 base models + 2 ensembles
-- Optuna hyperparameter tuning
-- Isotonic probability calibration
-- MLflow experiment tracking
-- DVC dataset versioning
-- Automated CI/CD via GitHub Actions
+Full table: `results/e2_summary.md`.
 
-</td>
-<td>
+- Permutation SHAP recovers the exact values to machine precision. That is expected for an additive model and is also a unit test.
+- Default LIME gets a little over half of the four reasons right, and the first reason wrong for 37% of declined applicants. This is on a linear model, the easiest case there is.
+- LIME's own fit statistic is poor: the local surrogate explains 45% of the variance of the model output on LIME's samples. The old README of this repo claimed "R² > 0.85". It was never measured.
+- Changing the kernel width from the default 3.35 to 10 or 100 changes nothing. After discretisation every perturbed sample is a binary vector, so its distance from the applicant is at most sqrt(20) = 4.5, and any width above about 3 weights all samples almost equally. A narrow kernel (width 1) helps a bit.
+- Discretised LIME puts numeric attributes (duration, amount, age...) into the top four 45% of the time, against 33% for the truth. Without discretisation it swings the other way, to 9%.
 
-### 🧠 Explainable AI
-- **SHAP**: Waterfall, Force, Summary, Dependence, Decision, Heatmap
-- **LIME**: Local surrogate model explanations
-- **DiCE**: Diverse counterfactual scenarios
-- **PDP**: Partial Dependence Plots
-- **Permutation Importance**
+The best-value row is the same exact model with a different convention. Scorecard reason codes are often computed as "points lost against the best possible value of that attribute" instead of against the average applicant. The two conventions share only 59% of reasons. So even with a fully transparent model, the reason list depends on a choice of reference point that the regulation doesn't make for you.
 
-</td>
-</tr>
-<tr>
-<td>
+### The foreign worker problem
 
-### ⚖️ Fairness & Ethics
-- Fairlearn: MetricFrame analysis
-- AIF360: Pre/in/post-processing mitigation
-- Demographic Parity, Equalized Odds
-- Equal Opportunity, Disparate Impact
-- Protected attribute monitoring
+How often each attribute is named as one of the four reasons (`results/e2_reason_frequency.md`):
 
-</td>
-<td>
+| attribute | exact SHAP | best-value reference | LIME | LIME, no discretisation |
+|---|---|---|---|---|
+| checking account | 0.75 | 0.81 | 0.62 | 0.72 |
+| installment rate | 0.48 | 0.55 | 0.47 | 0.11 |
+| savings | 0.44 | 0.62 | 0.65 | 0.70 |
+| personal status/sex | 0.29 | 0.04 | 0.12 | 0.17 |
+| age | 0.14 | 0.37 | 0.06 | 0.02 |
+| foreign worker | 0.00 | 0.21 | 0.63 | 0.86 |
 
-### 📡 MLOps & Monitoring
-- Evidently AI drift reports
-- Population Stability Index (PSI)
-- KS-test prediction drift
-- Feature distribution monitoring
-- Automated retraining alerts
-- PostgreSQL audit logging
+LIME names "foreign worker" as a reason for 63% of declined applicants. Exact SHAP names it for none of them. 96.3% of the applicants are coded as foreign workers, so being one tells you almost nothing relative to the average applicant, and SHAP gives it close to zero. LIME instead encodes a categorical attribute as "is the applicant in their own category", and the comparison is with the other category, which here is the 3.7% of non-foreign workers. Their default rate is 11% against 31%, the logit puts 0.54 log-odds between the two categories, and LIME reports that whole gap as if it applied to the applicant.
 
-</td>
-</tr>
-<tr>
-<td>
+On the GBM the same mechanism shows up with `other_debtors` (91% of applicants have no co-applicant or guarantor): LIME names it for 18% of declines, 37% without discretisation, TreeSHAP for 1% (`results/e3_reason_frequency.md`). The GBM barely splits on foreign worker, so there LIME doesn't pick it up.
 
-### 🖥️ Dashboard
-- 8-page Streamlit application
-- Dark mode glassmorphism UI
-- Real-time interactive charts
-- PDF + Excel report export
-- Executive KPI dashboard
+On a decline letter, "foreign worker" is close to national origin, which ECOA protects. A reason that the model hardly relies on, which one explainer prints for most applicants and another never prints, is the kind of thing that should stop someone from shipping LIME reason codes without checking them.
 
-</td>
-<td>
+Also visible in the table: the exact SHAP explanation of the logit names personal status/sex as a reason for 29% of declines. That is a property of the model, not of the explainer, and is the motivation for E7.
 
-### 🔌 API
-- FastAPI REST API
-- OpenAPI / Swagger docs
-- Batch scoring endpoint
-- SHAP + LIME + DiCE endpoints
-- Docker + Kubernetes ready
+![e2](results/e2_ground_truth.png)
 
-</td>
-</tr>
-</table>
+## E3: SHAP vs LIME on the GBM
 
----
+`experiments/e3_disagreement.py`. Same folds, 625 applicants declined by the GBM. No ground truth here, only agreement.
 
-## 🏗️ Architecture
+| pair | top-4 feature agreement | reason Jaccard | top reason matches |
+|---|---|---|---|
+| TreeSHAP vs permutation SHAP | 0.94 | 0.90 | 0.94 |
+| TreeSHAP vs LIME | 0.67 | 0.68 | 0.73 |
+| TreeSHAP vs LIME, no discretisation | 0.62 | 0.60 | 0.75 |
+| permutation SHAP vs LIME | 0.66 | 0.67 | 0.72 |
+| logit exact SHAP vs GBM TreeSHAP (586 applicants both decline) | 0.70 | 0.63 | 0.78 |
+
+- The two SHAP variants mostly agree. TreeSHAP's path-dependent values and the interventional ones differ when attributes are correlated (duration and amount have r = 0.62), and that moves about one reason in ten.
+- SHAP and LIME share about two thirds of the reasons. Looking at the four GBM explainers together, 37% of declined applicants get at least two different "main reasons" depending on which one you run (`results/e3_top_reason_spread.md`).
+- The logistic regression and the GBM have almost the same AUC (E1) and decline mostly the same people, but for the same applicant they give different reasons about as often as SHAP and LIME do on one model. This is the explanation side of what Marx et al. (2020) call predictive multiplicity.
+
+A real case, applicant 44 (`results/e3_example.txt`), GBM P(bad) = 0.52:
 
 ```
-┌─────────────────────────────────────────────────────────────────────┐
-│                    Credit Risk XAI Platform                         │
-├─────────────────────────────────────────────────────────────────────┤
-│                                                                     │
-│  ┌──────────────┐    ┌──────────────┐    ┌──────────────────────┐  │
-│  │  Data Layer  │    │   ML Layer   │    │   Explainability     │  │
-│  │              │    │              │    │                      │  │
-│  │ German Credit│───▶│ Logistic Reg │───▶│ SHAP TreeExplainer   │  │
-│  │ Home Credit  │    │ Random Forest│    │ LIME TabularExpl.    │  │
-│  │ LendingClub  │    │ XGBoost ✓   │    │ DiCE Counterfactuals  │  │
-│  │ Taiwan Credit│    │ LightGBM    │    │ Permutation Imp.     │  │
-│  │              │    │ CatBoost    │    │ Partial Dep. Plots   │  │
-│  │ DVC Versions │    │ Stacking    │    │                      │  │
-│  └──────────────┘    │ Voting      │    └──────────────────────┘  │
-│                      └──────┬───────┘                              │
-│                             │                                       │
-│  ┌──────────────┐    ┌──────▼───────┐    ┌──────────────────────┐  │
-│  │  Fairness    │    │  Scoring     │    │    Monitoring        │  │
-│  │              │    │  Engine      │    │                      │  │
-│  │ Fairlearn    │    │ Credit Score │    │ Evidently AI         │  │
-│  │ AIF360       │◀───│ Risk Tiers  │    │ PSI / KS Drift       │  │
-│  │ DPD/EOD/EOP  │    │ Recommen.   │    │ Feature Stability    │  │
-│  │ Reweighing   │    │ PDF Reports │    │ Concept Drift        │  │
-│  └──────────────┘    └──────┬───────┘    └──────────────────────┘  │
-│                             │                                       │
-│  ┌──────────────────────────▼──────────────────────────────────┐   │
-│  │                   Presentation Layer                        │   │
-│  │   Streamlit Dashboard (8 pages) │ FastAPI REST │ PDF/Excel  │   │
-│  └─────────────────────────────────────────────────────────────┘   │
-│                                                                     │
-│  ┌────────────────────────────────────────────────────────────┐    │
-│  │                      MLOps Layer                           │    │
-│  │   MLflow Tracking │ DVC Versioning │ GitHub Actions CI/CD  │    │
-│  │   Docker Compose  │ PostgreSQL     │ Pre-commit Hooks      │    │
-│  └────────────────────────────────────────────────────────────┘    │
-└─────────────────────────────────────────────────────────────────────┘
+tree_shap        : loan duration; checking account; other installment plans; installment rate
+permutation_shap : loan duration; checking account; other installment plans; installment rate
+lime             : checking account; loan duration; loan amount; savings
+lime_nodisc      : checking account; loan duration; savings; other debtors
 ```
 
----
+![e3](results/e3_disagreement.png)
 
-## 📊 Datasets
+## E4: rerunning with another seed
 
-| Dataset | Source | Samples | Features | Default Rate | Use Case |
-|---------|--------|---------|----------|-------------|----------|
-| **German Credit** | UCI ML Repository | 1,000 | 20 | 30% | Primary benchmark |
-| **Home Credit** | Kaggle Competition | 307,511 | 122 | 8% | Scale & complexity |
-| **LendingClub** | Kaggle / LC | 2.26M | 150+ | ~14% | Real-world US credit |
-| **Taiwan Credit** | UCI ML Repository | 30,000 | 23 | 22% | Behavioral patterns |
+`experiments/e4_seed_stability.py`. Fold 0, the first 80 declined applicants per model, 10 seeds each.
 
-### Dataset Details
+| model | method | samples | mean pairwise Jaccard | same top reason in all 10 runs | distinct reason sets in 10 runs |
+|---|---|---|---|---|---|
+| logit | LIME | 500 | 0.66 | 0.35 | 4.8 |
+| logit | LIME | 5000 | 0.89 | 0.70 | 2.0 |
+| logit | LIME | 20000 | 0.96 | 0.90 | 1.4 |
+| gbm | LIME | 500 | 0.67 | 0.39 | 5.0 |
+| gbm | LIME | 5000 | 0.90 | 0.85 | 1.8 |
+| gbm | LIME | 20000 | 0.97 | 0.80 | 1.2 |
+| gbm | permutation SHAP | 100 evals | 0.98 | 1.00 | 1.2 |
+| gbm | permutation SHAP | 500 evals | 1.00 | 1.00 | 1.0 |
 
-<details>
-<summary>🇩🇪 German Credit Dataset (Primary)</summary>
+At LIME's default of 5000 samples, for 15-30% of applicants at least one of ten reruns (same applicant, same model) gives a different first reason, and the ten runs produce two different sets of four reasons on average. Even at 20000 samples the first reason is not fully stable, because for many applicants two attributes are close and sampling noise decides the order. Permutation SHAP is stable from 500 evaluations. Full table in `results/e4_summary.md`.
 
-**Source:** [UCI ML Repository](https://archive.ics.uci.edu/ml/datasets/statlog+(german+credit+data))  
-**Direct Download:** `https://archive.ics.uci.edu/ml/machine-learning-databases/statlog/german/german.data`
+A side note for anyone using LIME in code: it keeps three separate random generators (explainer, discretiser, `LimeBase`), and setting only `explainer.random_state` does not make runs reproducible. `creditxai.explain.Lime.reseed` resets all three, and a test checks it.
 
-Benchmark dataset with 1,000 loan applicants classified as good/bad credit risk across 20 attributes including credit history, employment status, personal details, and financial indicators. Industry standard since 1994.
+![e4](results/e4_seed_stability.png)
 
-**Key Features:**
-- Checking account status (4 levels)
-- Credit history (5 levels — critical to most impactful)
-- Loan purpose (10 categories)
-- Savings account balance (5 levels)
-- Employment duration (5 levels)
-- Age, loan amount, duration
-- Property ownership, housing type, job level
+## E5: retraining the model
 
-**Protected Attributes:** Gender (via personal status), Age, Foreign worker status
+`experiments/e5_retrain_churn.py`. For each of the 5 folds, the held-out applicants are explained by a reference model and by 50 retrained models. Explanations here are exact (linear SHAP, TreeSHAP), so any change comes from the model.
 
-</details>
+| retraining | model | decision kept | reason Jaccard | top reason kept | identical 4 reasons |
+|---|---|---|---|---|---|
+| bootstrap of the training data | logit | 0.92 | 0.68 | 0.70 | 0.30 |
+| bootstrap of the training data | gbm | 0.89 | 0.65 | 0.72 | 0.25 |
+| same data, new random seed | gbm | 0.98 | 0.90 | 0.94 | 0.74 |
 
-<details>
-<summary>🏠 Home Credit Default Risk</summary>
+After a bootstrap retrain, an applicant who is still declined gets exactly the same four reasons only 25-30% of the time, and keeps the same top reason about 70% of the time. The overlap with the old reasons (Jaccard 0.65-0.68) is about the same as between SHAP and LIME in E3. With 800 training rows, sampling noise in the model is as big a source of reason churn as the choice of explainer.
 
-**Source:** [Kaggle Competition](https://www.kaggle.com/competitions/home-credit-default-risk/data)
+The logistic regression is not more stable than the GBM here. Being interpretable doesn't protect against this: the coefficients themselves move from sample to sample.
 
-Large-scale industry dataset from Home Credit Group with 307,511 loan applications. Includes bureau credit history, previous applications, installment payment records, and POS balance data. Winner AUC: 0.806.
+Breaking it down by risk (`results/e5_by_risk_band.md`): borderline applicants (P(bad) between 1/6 and 0.3) are the ones whose decision flips, 71-78% keep the decline. The reasons churn about as much for applicants with P(bad) > 0.5, whose decline is never in doubt.
+
+The GBM's own randomness (row and column subsampling) changes a quarter of the reason sets on identical data. Fixing the seed hides that, it doesn't remove it.
+
+![e5](results/e5_retrain_churn.png)
+
+## E6: do the reasons drive the decision?
+
+`experiments/e6_deletion.py`. For each declined applicant, the top-k reasons from each explainer are "removed" by replacing them with the values of 100 background applicants, and P(bad) is recomputed.
+
+| model | method | fall in P(bad), k=1 | k=4 | approved after removing top 4 |
+|---|---|---|---|---|
+| logit | exact SHAP | 0.106 | 0.231 | 0.50 |
+| logit | LIME | 0.095 | 0.207 | 0.42 |
+| logit | LIME, no discretisation | 0.095 | 0.197 | 0.39 |
+| logit | global importance order | 0.044 | 0.072 | 0.04 |
+| logit | random attributes | 0.006 | 0.023 | 0.05 |
+| gbm | TreeSHAP | 0.117 | 0.238 | 0.48 |
+| gbm | permutation SHAP | 0.118 | 0.239 | 0.49 |
+| gbm | LIME | 0.107 | 0.222 | 0.43 |
+| gbm | global importance order | 0.057 | 0.084 | 0.03 |
+| gbm | random attributes | 0.007 | 0.026 | 0.05 |
+
+All the per-applicant explainers are far better than giving everyone the model's global feature ranking. SHAP-based reasons are the most faithful, LIME's are about 10% weaker. Removing the four SHAP reasons would turn about half of the declines into approvals.
+
+This test is tilted towards interventional SHAP: replacing attributes with background values is exactly the operation that permutation SHAP averages over. TreeSHAP, which uses a different reference, scores the same as permutation SHAP anyway. LIME's lower score could partly be a different reference rather than a worse explanation.
+
+![e6](results/e6_deletion.png)
+
+## E7: age, with and without the sensitive columns
+
+`experiments/e7_age.py`. 5 x 5-fold CV. "Unaware" means age and personal status/sex are removed from the inputs. Applicants aged 25 or younger are 190 of the 1000, and their observed default rate is 42% against 27% for the rest, so a gap in decline rates is partly a real difference in outcomes.
+
+| model | inputs | AUC | declined, age <= 25 | declined, older | gap | gap among applicants who repaid |
+|---|---|---|---|---|---|---|
+| logit | all | 0.790 | 0.81 | 0.61 | 0.20 | 0.21 |
+| logit | unaware | 0.787 | 0.79 | 0.63 | 0.15 | 0.14 |
+| gbm | all | 0.794 | 0.82 | 0.57 | 0.25 | 0.27 |
+| gbm | unaware | 0.794 | 0.73 | 0.59 | 0.14 | 0.15 |
+
+Dropping the two columns costs almost nothing in AUC and narrows the gap in decline rates by about a quarter for the logit and about 40% for the GBM. It doesn't close it. Among applicants who did repay, young ones are still declined 14-15 points more often.
+
+SHAP shows where the age signal went. In the unaware models, the attributes whose mean attribution differs most between young and older applicants are checking account status, housing (42% of young applicants rent, against 12% of the rest), credit history and employment length (`results/e7_proxies.md`). Some of that is legitimate risk and some is age by another name, and the data can't separate the two. What SHAP does is make the question visible, which is more than the "we don't use age" argument does.
+
+![e7](results/e7_age_gap.png)
+
+## What I take from all this
+
+- On German Credit the GBM is not better than logistic regression, so the explanation problem is self-inflicted. With a linear model the reasons are exact, though the reference point (average applicant vs best value) still has to be chosen and documented.
+- If you do use a tree model, use TreeSHAP or interventional SHAP for reason codes, not LIME. LIME's reasons disagree with the exact answer on a linear model, change with the random seed at default settings, and can surface rare categorical contrasts (foreign worker) that the model barely uses.
+- The bigger issue is model noise: retraining on a resample changes the reasons about as much as switching from SHAP to LIME. A reason code is a property of one fitted model, and with small data that model is noisy. If reasons need to be stable across model versions, that has to be measured, and probably constrained, when the model is built.
+
+## Limitations
+
+- One small, old dataset (1000 rows, 1973-75 data from a German bank). Grömping (2019) showed parts of its code table are wrong. Larger data would make the models more stable, and E5 in particular would look better.
+- The decline threshold of 1/6 comes from the dataset's cost matrix and declines over 60% of applicants. A different threshold changes which applicants are explained, not the method comparisons.
+- "Ground truth" in E2 means interventional SHAP. Other definitions (conditional SHAP, scorecard points) give other answers, as the best-value row shows.
+- E6 uses marginal replacement, which favours interventional SHAP.
+- E7 looks at one protected attribute with one threshold, and only at decline rates. It is a look at what SHAP shows, not a fairness audit.
+
+## Running it
 
 ```bash
-# Download via Kaggle API
-kaggle competitions download -c home-credit-default-risk -p data/raw/
+pip install -e ".[dev]"      # or: pip install -r requirements.txt
+pytest -q
+
+# one applicant, leave-one-out model
+python -m creditxai explain 44
+python -m creditxai explain 44 --model logit --method lime
+python -m creditxai compare 44
+
+# experiments, from the experiments/ folder
+cd experiments
+python e1_models.py          # ~1 min
+python e2_ground_truth.py    # ~2 min
+python e3_disagreement.py    # ~6 min, caches attributions for e6
+python e4_seed_stability.py  # ~25 min
+python e5_retrain_churn.py   # ~1 min
+python e6_deletion.py        # ~6 min
+python e7_age.py             # <1 min
 ```
 
-</details>
-
-<details>
-<summary>💳 LendingClub Loan Dataset</summary>
-
-**Source:** [Kaggle](https://www.kaggle.com/datasets/wordsforthewise/lending-club)
-
-2.26 million loan records from LendingClub P2P platform (2007–2020). Rich feature set including FICO scores, DTI ratios, employment length, grade, sub-grade, and verified income.
-
-```bash
-kaggle datasets download -d wordsforthewise/lending-club -p data/raw/
-```
-
-</details>
-
-<details>
-<summary>🇹🇼 Taiwan Credit Card Default</summary>
-
-**Source:** [UCI ML Repository](https://archive.ics.uci.edu/ml/datasets/default+of+credit+card+clients)  
-**Direct Download:** Available at UCI directly
-
-30,000 Taiwanese credit card clients with 6-month payment history (April–September 2005). Captures temporal behavioral patterns — ideal for sequential modeling experiments.
-
-</details>
-
----
-
-## 🤖 Models
-
-### Performance Leaderboard
-
-| Model | ROC-AUC | KS Stat | Gini | F1 | Brier |
-|-------|---------|---------|------|-----|-------|
-| 🥇 **Stacking Ensemble** | **0.821** | **0.511** | **0.642** | **0.724** | **0.163** |
-| 🥈 Voting Ensemble | 0.815 | 0.498 | 0.630 | 0.715 | 0.166 |
-| 🥉 XGBoost | 0.812 | 0.493 | 0.624 | 0.712 | 0.168 |
-| LightGBM | 0.809 | 0.487 | 0.618 | 0.705 | 0.171 |
-| CatBoost | 0.805 | 0.478 | 0.610 | 0.698 | 0.174 |
-| Random Forest | 0.791 | 0.452 | 0.582 | 0.679 | 0.182 |
-| Logistic Reg. | 0.748 | 0.381 | 0.496 | 0.634 | 0.198 |
-| Decision Tree | 0.703 | 0.321 | 0.406 | 0.591 | 0.221 |
-
-> All models tuned via Optuna (100 Bayesian trials), calibrated with Isotonic Regression, evaluated on 20% held-out test set with 5-fold cross-validation.
-
----
-
-## 🧠 Explainability
-
-### SHAP Analysis
-
-| Plot Type | Purpose | Scope |
-|-----------|---------|-------|
-| **Waterfall** | Individual prediction breakdown | Local |
-| **Force Plot** | Push/pull visualization | Local |
-| **Summary Beeswarm** | Feature importance + direction | Global |
-| **Dependence Plot** | Feature effect across its range | Global |
-| **Decision Plot** | Cumulative contribution paths | Local/Global |
-| **Heatmap** | SHAP values across all samples | Global |
-
-### LIME Analysis
-- Local surrogate linear model fitted with 5,000 samples
-- Quartile-based discretization of continuous features
-- Kernel width: 0.75 (optimized for German Credit)
-- Top-15 features displayed per prediction
-
-### Counterfactual Explanations (DiCE)
-```
-Original: "Loan REJECTED — 73% default probability"
-
-Scenario 1: If credit amount decreases by 25% and loan duration decreases by 12 months,
-            default probability drops from 73% to 38% → APPROVED ✓
-
-Scenario 2: If installment rate decreases by 1 tier and savings balance increases to 500+ DM,
-            default probability drops from 73% to 44% → APPROVED ✓
-```
-
----
-
-## ⚖️ Fairness
-
-Fairness analysis across three protected attributes with regulatory alignment:
-
-| Attribute | DPD | DPR | Status | Framework |
-|-----------|-----|-----|--------|-----------|
-| Gender | 0.042 | 0.91 | ✅ PASS | Fairlearn |
-| Age Group | 0.067 | 0.86 | ✅ PASS | Fairlearn |
-| Foreign Worker | 0.089 | 0.82 | ✅ PASS | AIF360 |
-
-**Regulatory Alignment:**
-- ECOA (Equal Credit Opportunity Act)
-- FCRA (Fair Credit Reporting Act)
-- GDPR Article 22 (Automated Decision-Making)
-- EU AI Act (High-Risk AI Systems)
-
----
-
-## 📡 Monitoring
-
-| Metric | Current | Status | Threshold |
-|--------|---------|--------|-----------|
-| Dataset PSI | 0.09 | ✅ STABLE | > 0.10 = WARNING |
-| Prediction Drift (KS) | 0.04 | ✅ STABLE | p-value < 0.05 |
-| Default Rate Trend | +1.2pp | ⚠️ WATCH | > +3pp = ALERT |
-| Feature: Credit Amount PSI | 0.18 | ⚠️ WARNING | > 0.20 = DRIFT |
-
----
-
-## 🚀 Quick Start
-
-### Prerequisites
-
-```bash
-Python 3.10+
-Git
-Docker (optional but recommended)
-```
-
-### 1. Clone Repository
-
-```bash
-git clone https://github.com/your-org/credit-risk-xai.git
-cd credit-risk-xai
-```
-
-### 2. Create Environment
-
-```bash
-python -m venv venv
-source venv/bin/activate        # Linux/Mac
-# venv\Scripts\activate         # Windows
-
-pip install --upgrade pip
-pip install -r requirements.txt
-```
-
-### 3. Setup Pre-commit Hooks
-
-```bash
-make setup-hooks
-```
-
-### 4. Generate Synthetic Data (for demo)
-
-```bash
-python -c "from src.data_pipeline.preprocess import load_german_credit; load_german_credit()"
-```
-
-### 5. Train Models
-
-```bash
-make train
-# OR for fast demo (no tuning):
-make train-fast
-```
-
-### 6. Launch Dashboard
-
-```bash
-make run-app
-# Open: http://localhost:8501
-```
-
-### 7. Launch API (optional)
-
-```bash
-make run-api
-# Docs: http://localhost:8000/docs
-```
-
----
-
-## 🐳 Docker Deployment
-
-### Full Stack (Recommended)
-
-```bash
-# Build and start all services
-make docker-up
-
-# Services:
-# Streamlit Dashboard → http://localhost:8501
-# FastAPI Backend     → http://localhost:8000/docs
-# MLflow UI           → http://localhost:5000
-# PostgreSQL          → localhost:5432
-```
-
-### Single Service
-
-```bash
-docker build -t credit-risk-xai .
-docker run -p 8501:8501 credit-risk-xai
-```
-
-### Environment Variables
-
-```env
-MLFLOW_TRACKING_URI=sqlite:///mlruns/mlflow.db
-DATABASE_URL=postgresql://xai:password@postgres:5432/credit_risk
-MODEL_PATH=models/trained/best_model.pkl
-LOG_LEVEL=INFO
-```
-
----
-
-## ☁️ Cloud Deployment
-
-<details>
-<summary>🚀 Streamlit Community Cloud</summary>
-
-1. Fork this repository
-2. Go to [share.streamlit.io](https://share.streamlit.io)
-3. Connect GitHub → select `app/main.py`
-4. Set secrets in `.streamlit/secrets.toml`
-
-</details>
-
-<details>
-<summary>🤗 Hugging Face Spaces</summary>
-
-```bash
-# Push to HF Spaces
-git remote add hf https://huggingface.co/spaces/your-username/credit-risk-xai
-git push hf main
-```
-
-</details>
-
-<details>
-<summary>🔵 AWS Deployment</summary>
-
-```bash
-# Build and push to ECR
-aws ecr get-login-password --region us-east-1 | docker login --username AWS --password-stdin YOUR_ACCOUNT.dkr.ecr.us-east-1.amazonaws.com
-docker tag credit-risk-xai:latest YOUR_ACCOUNT.dkr.ecr.us-east-1.amazonaws.com/credit-risk-xai:latest
-docker push YOUR_ACCOUNT.dkr.ecr.us-east-1.amazonaws.com/credit-risk-xai:latest
-
-# Deploy via ECS or App Runner
-aws ecs update-service --cluster credit-risk --service xai-platform --force-new-deployment
-```
-
-</details>
-
-<details>
-<summary>🌐 GCP Cloud Run</summary>
-
-```bash
-gcloud builds submit --tag gcr.io/YOUR_PROJECT/credit-risk-xai
-gcloud run deploy credit-risk-xai \
-  --image gcr.io/YOUR_PROJECT/credit-risk-xai \
-  --platform managed \
-  --port 8501 \
-  --allow-unauthenticated
-```
-
-</details>
-
-<details>
-<summary>🔷 Azure Container Apps</summary>
-
-```bash
-az containerapp create \
-  --name credit-risk-xai \
-  --resource-group rg-xai \
-  --image credit-risk-xai:latest \
-  --target-port 8501 \
-  --ingress external
-```
-
-</details>
-
----
-
-## 🔬 Research
-
-This project implements and extends research from 25+ academic papers. See [`research/`](research/) for:
-
-- **Literature Review**: Credit scoring history, XAI foundations, fairness theory
-- **Methodology**: Experimental design, evaluation protocol, statistical tests
-- **References**: Full bibliography in APA format
-
-### Key Papers Implemented
-
-| Paper | Year | Implementation |
-|-------|------|----------------|
-| Lundberg & Lee — SHAP | 2017 | `src/explainability/shap_engine.py` |
-| Ribeiro et al. — LIME | 2016 | `src/explainability/lime_engine.py` |
-| Mothilal et al. — DiCE | 2020 | `src/explainability/counterfactuals.py` |
-| Hardt et al. — Equalized Odds | 2016 | `src/fairness/fairness_analysis.py` |
-| Chen & Guestrin — XGBoost | 2016 | `src/models/train_pipeline.py` |
-| Ke et al. — LightGBM | 2017 | `src/models/train_pipeline.py` |
-
----
-
-## 📈 Results
-
-### Model Performance
+Times are on a 2-core machine. Results were produced with the versions in `requirements.txt`.
 
 ```
-Best Model: Stacking Ensemble
-────────────────────────────────
-ROC-AUC:         0.8214 (±0.0089 CV)
-Average Precision: 0.6951
-KS Statistic:    0.5112
-Gini Coefficient: 0.6428
-F1 Score:        0.7243
-Brier Score:     0.1634
-Log Loss:        0.4821
-────────────────────────────────
-Threshold (Youden J): 0.4387
+creditxai/      data loading, models, explainers, agreement metrics, CLI
+experiments/    one script per experiment, plus common.py
+results/        tables (.csv and .md) and figures for every experiment
+tests/          pytest suite (exactness of SHAP, LIME seeding, metrics, data)
+data/           german.data and notes on it
 ```
 
-### Explainability Quality
+## References
 
-- SHAP values computed exactly via TreeSHAP (O(TLD²) complexity)
-- LIME local fidelity R² > 0.85 for top-5 features
-- DiCE generates actionable counterfactuals in < 2 seconds
-- Average 3.2 feature changes needed to flip decision
+- Lundberg, S. & Lee, S.-I. (2017). A unified approach to interpreting model predictions. NeurIPS.
+- Lundberg, S. et al. (2020). From local explanations to global understanding with explainable AI for trees. Nature Machine Intelligence 2, 56-67.
+- Ribeiro, M. T., Singh, S. & Guestrin, C. (2016). "Why should I trust you?": Explaining the predictions of any classifier. KDD.
+- Krishna, S. et al. (2022). The disagreement problem in explainable machine learning: a practitioner's perspective. arXiv:2202.01602.
+- Alvarez-Melis, D. & Jaakkola, T. (2018). On the robustness of interpretability methods. arXiv:1806.08049.
+- Janzing, D., Minorics, L. & Blöbaum, P. (2020). Feature relevance quantification in explainable AI: a causal problem. AISTATS.
+- Marx, C., Calmon, F. & Ustun, B. (2020). Predictive multiplicity in classification. ICML.
+- Nadeau, C. & Bengio, Y. (2003). Inference for the generalization error. Machine Learning 52, 239-281.
+- Lessmann, S., Baesens, B., Seow, H.-V. & Thomas, L. (2015). Benchmarking state-of-the-art classification algorithms for credit scoring: an update of research. European Journal of Operational Research 247(1), 124-136.
+- Kamiran, F. & Calders, T. (2009). Classifying without discriminating. IEEE IC4.
+- Grömping, U. (2019). South German Credit Data: correcting a widely used data set. Report 4/2019, Beuth University of Applied Sciences Berlin.
+- Hofmann, H. (1994). Statlog (German Credit Data). UCI Machine Learning Repository.
+- 12 CFR 1002.9 (Regulation B), notifications, and its official interpretation (comment 9(b)(2)-1).
 
-### Fairness Audit
+## License
 
-All protected attribute groups pass regulatory thresholds:
-- Demographic Parity Difference: max 0.089 (threshold: 0.10)
-- Disparate Impact Ratio: min 0.82 (threshold: 0.80 "4/5 rule")
-- Equalized Odds Difference: max 0.071 (threshold: 0.10)
-
----
-
-## 🗂️ Project Structure
-
-```
-credit-risk-xai/
-├── 📁 app/                         # Streamlit application
-│   ├── main.py                     # Entry point, navigation
-│   └── pages/                      # 8 dashboard pages
-│       ├── dashboard.py            # Executive KPI overview
-│       ├── prediction.py           # Risk assessment form
-│       ├── explainability.py       # SHAP + LIME + DiCE
-│       ├── fairness.py             # Bias analysis
-│       ├── model_comparison.py     # Leaderboard + ROC curves
-│       ├── monitoring.py           # Drift detection
-│       ├── reports.py              # PDF/Excel export
-│       ├── research.py             # Literature review
-│       └── settings.py             # Configuration
-│
-├── 📁 src/                         # Core ML library
-│   ├── data_pipeline/
-│   │   └── preprocess.py           # Preprocessing + feature engineering
-│   ├── models/
-│   │   └── train_pipeline.py       # Full training orchestration
-│   ├── explainability/
-│   │   ├── shap_engine.py          # SHAP analysis suite
-│   │   ├── lime_engine.py          # LIME explanations
-│   │   └── counterfactuals.py      # DiCE counterfactuals
-│   ├── fairness/
-│   │   └── fairness_analysis.py    # Fairlearn + AIF360
-│   ├── scoring/
-│   │   └── risk_engine.py          # Credit score engine
-│   ├── monitoring/
-│   │   └── drift_detector.py       # Evidently + PSI monitoring
-│   ├── reporting/
-│   │   └── report_generator.py     # PDF + Excel reports
-│   └── api/
-│       └── main.py                 # FastAPI REST backend
-│
-├── 📁 configs/                     # YAML configuration
-│   ├── model_config.yaml
-│   ├── data_config.yaml
-│   └── fairness_config.yaml
-│
-├── 📁 data/                        # Data (DVC tracked)
-│   ├── raw/                        # Original datasets
-│   ├── processed/                  # Preprocessed features
-│   └── external/                   # External reference data
-│
-├── 📁 models/                      # Trained models
-│   ├── trained/                    # Raw model artifacts
-│   ├── calibrated/                 # Calibrated models
-│   └── registry/                   # MLflow model registry
-│
-├── 📁 notebooks/                   # Research notebooks
-│   ├── 01_EDA.ipynb
-│   ├── 02_Feature_Engineering.ipynb
-│   ├── 03_Model_Training.ipynb
-│   ├── 04_SHAP_Analysis.ipynb
-│   ├── 05_LIME_Analysis.ipynb
-│   ├── 06_Counterfactuals.ipynb
-│   ├── 07_Fairness_Analysis.ipynb
-│   └── 08_Monitoring.ipynb
-│
-├── 📁 research/                    # Academic research
-│   ├── literature_review.md
-│   ├── methodology.md
-│   └── references.bib
-│
-├── 📁 tests/                       # Test suite
-│   ├── unit/test_core.py
-│   └── integration/
-│
-├── 📁 reports/                     # Generated outputs
-│   └── generated/
-│       ├── shap/
-│       ├── lime/
-│       ├── fairness/
-│       └── monitoring/
-│
-├── 📁 deployment/                  # Deployment configs
-│   ├── docker/
-│   └── cloud/
-│
-├── 📁 .github/workflows/          # CI/CD
-│   └── ci.yml
-│
-├── Dockerfile                      # Container definition
-├── docker-compose.yml              # Full stack orchestration
-├── Makefile                        # Dev automation
-├── pyproject.toml                  # Python project config
-├── requirements.txt                # Dependencies
-├── .pre-commit-config.yaml         # Code quality hooks
-└── README.md                       # This file
-```
-
----
-
-## 🤝 Contributing
-
-Contributions are welcome! Please read our [Contributing Guide](CONTRIBUTING.md) first.
-
-```bash
-# 1. Fork and clone
-git clone https://github.com/your-username/credit-risk-xai.git
-
-# 2. Create feature branch
-git checkout -b feat/your-feature-name
-
-# 3. Install dev dependencies
-make install-dev
-
-# 4. Make changes and run tests
-make ci
-
-# 5. Commit (conventional commits enforced)
-git commit -m "feat: add TabNet deep learning model"
-
-# 6. Push and open PR
-git push origin feat/your-feature-name
-```
-
-### Commit Convention
-
-```
-feat:     New feature
-fix:      Bug fix
-docs:     Documentation change
-style:    Formatting, no logic change
-refactor: Code restructuring
-test:     Adding tests
-chore:    Build/CI changes
-perf:     Performance improvement
-```
-
----
-
-## 📄 License
-
-Distributed under the MIT License. See [`LICENSE`](LICENSE) for details.
-
-> **Why MIT?** MIT provides maximum freedom for academic use, commercial FinTech prototyping, and open-source contribution while maintaining attribution. It is compatible with all dependencies used in this project and meets standard requirements for research portfolio publication.
-
----
-
-## 📚 Citation
-
-If you use this work in research or production, please cite:
-
-```bibtex
-@software{credit_risk_xai_2025,
-  title        = {Interpretable Machine Learning for Credit Risk Assessment
-                  using SHAP and LIME},
-  author       = {Research Team},
-  year         = {2025},
-  version      = {1.0.0},
-  url          = {https://github.com/your-org/credit-risk-xai},
-  note         = {Production-grade Explainable AI platform for credit
-                  risk assessment with SHAP, LIME, DiCE, Fairlearn, and AIF360},
-  license      = {MIT},
-}
-```
-
----
-
-## 🙏 Acknowledgements
-
-Built on the shoulders of giants:
-
-- [SHAP](https://github.com/slundberg/shap) — Lundberg & Lee, 2017
-- [LIME](https://github.com/marcotcr/lime) — Ribeiro et al., 2016
-- [DiCE](https://github.com/interpretml/DiCE) — Mothilal et al., 2020
-- [Fairlearn](https://fairlearn.org) — Microsoft Research
-- [AIF360](https://aif360.res.ibm.com) — IBM Research
-- [Evidently AI](https://evidentlyai.com) — Production ML monitoring
-- [MLflow](https://mlflow.org) — Databricks
-- [Streamlit](https://streamlit.io) — Snowflake
-
----
-
-<div align="center">
-
-**⭐ Star this repo if it helped your research or work!**
-
-Made with ❤️ for the Explainable AI community
-
-[![GitHub followers](https://img.shields.io/github/followers/your-org?style=social)](https://github.com/your-org)
-[![Twitter Follow](https://img.shields.io/twitter/follow/your-handle?style=social)](https://twitter.com/your-handle)
-
-</div>
+MIT for the code. The German Credit data is from the UCI repository under CC BY 4.0.
