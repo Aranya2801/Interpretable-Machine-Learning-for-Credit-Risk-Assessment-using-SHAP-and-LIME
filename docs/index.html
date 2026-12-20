@@ -1,0 +1,362 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SHAP vs LIME reason codes, applicant by applicant</title>
+<meta name="description" content="Pick a declined applicant from the German Credit data and compare the four decline reasons that exact SHAP, TreeSHAP, permutation SHAP and LIME give for the same model.">
+<style>
+  :root {
+    --paper: #faf8f3;
+    --ink: #1d1d1b;
+    --muted: #6b6860;
+    --rule: #dcd7cb;
+    --card: #ffffff;
+    --pos: #b3412e;
+    --neg: #3d6e8f;
+    --hit: #f1e6c8;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0;
+    background: var(--paper);
+    color: var(--ink);
+    font: 16px/1.55 Charter, "Bitstream Charter", "Iowan Old Style", Georgia, serif;
+  }
+  main { max-width: 1080px; margin: 0 auto; padding: 40px 22px 80px; }
+  h1 { font-size: 1.9rem; line-height: 1.2; margin: 0 0 10px; font-weight: 600; }
+  h2 { font-size: 1.15rem; margin: 34px 0 10px; font-weight: 600; }
+  p { margin: 0 0 12px; max-width: 70ch; }
+  a { color: inherit; text-decoration-color: var(--muted); text-underline-offset: 2px; }
+  .lede { color: #3b3a36; }
+  .small { font-size: 0.86rem; color: var(--muted); }
+  code, .num { font-family: var(--mono); font-size: 0.86em; }
+
+  .controls {
+    display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center;
+    margin: 26px 0 8px; padding: 14px 16px;
+    background: var(--card); border: 1px solid var(--rule); border-radius: 6px;
+  }
+  .controls label { font-size: 0.9rem; color: var(--muted); }
+  select, input[type=number], button {
+    font: inherit; font-size: 0.92rem; color: var(--ink);
+    background: var(--paper); border: 1px solid var(--rule); border-radius: 4px;
+    padding: 5px 8px;
+  }
+  input[type=number] { width: 5.5em; font-family: var(--mono); }
+  button { cursor: pointer; }
+  button:hover:not(:disabled) { border-color: var(--muted); }
+  button:disabled { opacity: 0.4; cursor: default; }
+  .seg { display: inline-flex; }
+  .seg button { border-radius: 0; margin-left: -1px; }
+  .seg button:first-child { border-radius: 4px 0 0 4px; margin-left: 0; }
+  .seg button:last-child { border-radius: 0 4px 4px 0; }
+  .seg button[aria-pressed=true] { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+  .check { display: inline-flex; gap: 6px; align-items: center; font-size: 0.9rem; }
+
+  .status { display: flex; flex-wrap: wrap; gap: 6px 26px; margin: 14px 0 4px; font-size: 0.95rem; }
+  .status b { font-weight: 600; }
+  .decline { color: var(--pos); }
+
+  .reasons { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-top: 14px; }
+  .rcard { background: var(--card); border: 1px solid var(--rule); border-radius: 6px; padding: 12px 14px 10px; }
+  .rcard h3 { margin: 0 0 2px; font-size: 0.98rem; font-weight: 600; }
+  .rcard .ref { font-size: 0.78rem; color: var(--muted); margin-bottom: 8px; min-height: 1.2em; }
+  .rcard ol { margin: 0; padding-left: 1.3em; font-size: 0.93rem; }
+  .rcard li { padding: 1px 4px; margin-left: -4px; border-radius: 3px; }
+  .rcard li.diff { background: var(--hit); }
+  .rcard li .v { color: var(--muted); font-size: 0.85em; }
+  .rcard .jac { margin-top: 8px; font-size: 0.8rem; color: var(--muted); }
+
+  table { border-collapse: collapse; width: 100%; font-size: 0.9rem; background: var(--card); border: 1px solid var(--rule); }
+  th, td { padding: 5px 8px; border-bottom: 1px solid #eeeae0; text-align: left; vertical-align: middle; }
+  th { font-weight: 600; font-size: 0.82rem; color: var(--muted); background: #f4f1ea; }
+  td.val { color: var(--muted); }
+  td.bar { width: 15%; min-width: 92px; }
+  .barwrap { position: relative; height: 16px; }
+  .barwrap::before { content: ""; position: absolute; left: 50%; top: -3px; bottom: -3px; border-left: 1px solid #cfc9bb; }
+  .barwrap span { position: absolute; top: 3px; height: 10px; border-radius: 1px; }
+  .barwrap span.p { background: var(--pos); left: 50%; }
+  .barwrap span.n { background: var(--neg); right: 50%; }
+  .barwrap.top span.p { outline: 2px solid var(--ink); outline-offset: 0; }
+  .tablewrap { overflow-x: auto; }
+
+  .letter {
+    background: var(--card); border: 1px solid var(--rule); border-radius: 6px;
+    padding: 20px 24px; max-width: 640px; font-size: 0.95rem;
+  }
+  .letter p { margin-bottom: 10px; }
+  .letter ol { margin: 0 0 12px; }
+  .stamp { font-family: var(--mono); font-size: 0.75rem; color: var(--muted); letter-spacing: 0.04em; text-transform: uppercase; margin-bottom: 10px; }
+
+  .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+  .stat { background: var(--card); border: 1px solid var(--rule); border-radius: 6px; padding: 12px 14px; }
+  .stat .big { font-family: var(--mono); font-size: 1.5rem; }
+  .stat .lbl { font-size: 0.85rem; color: var(--muted); }
+
+  footer { margin-top: 50px; padding-top: 16px; border-top: 1px solid var(--rule); }
+
+  @media (max-width: 820px) {
+    .reasons { grid-template-columns: repeat(2, 1fr); }
+    .stats { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 480px) {
+    .reasons { grid-template-columns: 1fr; }
+    h1 { font-size: 1.5rem; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1>Same applicant, same model, different reasons</h1>
+  <p class="lede">A US lender that declines a loan has to tell the applicant the principal reasons. With a black-box model, the usual shortcut is to run SHAP or LIME and print the top four features. This page lets you check that shortcut on real cases: every declined applicant from the German Credit data, scored out of sample by 5-fold cross-validation, with the four reasons each explainer would put in the letter.</p>
+  <p class="small">Part of <a href="https://github.com/Aranya2801/Interpretable-Machine-Learning-for-Credit-Risk-Assessment-using-SHAP-and-LIME">Interpretable ML for credit risk using SHAP and LIME</a>. The numbers here are the ones behind experiments E2, E3 and E6 in the README. The page only displays precomputed results; nothing is refitted in your browser.</p>
+
+  <div class="controls" role="group" aria-label="Choose applicant and model">
+    <span class="seg" role="group" aria-label="Model">
+      <button type="button" id="m-gbm" aria-pressed="true">LightGBM</button>
+      <button type="button" id="m-logit" aria-pressed="false">Logistic regression</button>
+    </span>
+    <label>Applicant row
+      <select id="pick" aria-label="Applicant row"></select>
+    </label>
+    <span>
+      <button type="button" id="prev" aria-label="Previous applicant">&larr;</button>
+      <button type="button" id="next" aria-label="Next applicant">&rarr;</button>
+      <button type="button" id="rand">Random</button>
+    </span>
+    <label class="check"><input type="checkbox" id="only-diff"> only where SHAP and LIME disagree on the first reason</label>
+  </div>
+
+  <div class="status" id="status" aria-live="polite"></div>
+
+  <div class="reasons" id="reasons"></div>
+  <p class="small" style="margin-top:8px">Shaded reasons are not in the reference list (exact SHAP for the logistic model, TreeSHAP for LightGBM). Jaccard is the overlap of the two sets of four.</p>
+
+  <h2>Attributions for all 20 attributes</h2>
+  <p class="small">Red pushes towards default, blue away from it. Bars are scaled per column. An outlined bar is one of that method's four reasons.</p>
+  <div class="tablewrap"><table id="attr"></table></div>
+
+  <h2>The letter this applicant would get</h2>
+  <div class="seg" role="group" aria-label="Letter method" id="letter-pick" style="margin-bottom:10px"></div>
+  <div class="letter" id="letter"></div>
+  <p class="small" style="margin-top:8px">A sketch of the reasons section of an adverse action notice, not legal text. The applicant attributes are as coded in the 1994 UCI file.</p>
+
+  <h2>Across all declined applicants for this model</h2>
+  <div class="stats" id="stats"></div>
+
+  <footer class="small">
+    <p>Data: Statlog German Credit (Hofmann, 1994), UCI Machine Learning Repository, CC BY 4.0. Decline rule: P(bad) &gt; 1/6, from the cost matrix that ships with the data. LIME uses 5000 samples and one fixed seed per fold; rerunning with other seeds changes the reasons for some applicants (E4 in the README).</p>
+    <p>Regenerate the data file with <code>cd experiments &amp;&amp; python export_demo.py</code>. Code under MIT, by Aranya Ghosh.</p>
+  </footer>
+</main>
+
+<script>
+(function () {
+  "use strict";
+  var LABEL = {
+    exact_shap: "Exact SHAP",
+    tree_shap: "TreeSHAP",
+    permutation_shap: "Permutation SHAP",
+    lime: "LIME",
+    lime_nodisc: "LIME, no discretisation"
+  };
+  var REF = { logit: "exact_shap", gbm: "tree_shap" };
+  var D, byRow = {}, model = "gbm", row = null, letterMethod = null;
+  var $ = function (id) { return document.getElementById(id); };
+
+  // reason codes come precomputed from creditxai.metrics.reason_codes
+  function R(mm, m) { return mm.reasons[m]; }
+  function jaccard(s, t) {
+    var u = {}, inter = 0;
+    s.forEach(function (x) { u[x] = 1; });
+    t.forEach(function (x) { if (u[x]) inter++; u[x] = 1; });
+    var n = Object.keys(u).length;
+    return n ? inter / n : 1;
+  }
+  function esc(s) {
+    return String(s).replace(/[&<>"]/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c];
+    });
+  }
+  function disagrees(p, m) {
+    var mm = p.models[m];
+    if (!mm) return false;
+    var r = R(mm, REF[m]), l = R(mm, "lime");
+    return r[0] !== l[0];
+  }
+
+  function rowsForView() {
+    var only = $("only-diff").checked;
+    return D.applicants.filter(function (p) {
+      return p.models[model] && (!only || disagrees(p, model));
+    });
+  }
+
+  function fillPicker() {
+    var list = rowsForView(), sel = $("pick");
+    sel.innerHTML = list.map(function (p) {
+      return '<option value="' + p.row + '">' + p.row + "</option>";
+    }).join("");
+    if (!list.length) return;
+    if (row === null || !list.some(function (p) { return p.row === row; })) row = list[0].row;
+    sel.value = String(row);
+  }
+
+  function step(delta) {
+    var list = rowsForView();
+    var i = list.findIndex(function (p) { return p.row === row; });
+    var j = Math.min(list.length - 1, Math.max(0, i + delta));
+    row = list[j].row;
+    render();
+  }
+
+  function render() {
+    fillPicker();
+    var p = byRow[row], mm = p && p.models[model];
+    if (!mm) return;
+    history.replaceState(null, "", "#" + row + "/" + model);
+    $("m-gbm").setAttribute("aria-pressed", model === "gbm");
+    $("m-logit").setAttribute("aria-pressed", model === "logit");
+    var list = rowsForView(), i = list.findIndex(function (q) { return q.row === row; });
+    $("prev").disabled = i <= 0;
+    $("next").disabled = i >= list.length - 1;
+
+    var other = model === "gbm" ? "logit" : "gbm";
+    var otherTxt = p.models[other]
+      ? "also declined by the " + (other === "gbm" ? "LightGBM" : "logistic") + " model (P(bad) " + p.models[other].p.toFixed(2) + ")"
+      : "approved by the " + (other === "gbm" ? "LightGBM" : "logistic") + " model";
+    $("status").innerHTML =
+      "<span>P(bad) <b class='num'>" + mm.p.toFixed(3) + "</b> &gt; " + D.threshold.toFixed(3) + ": <b class='decline'>declined</b></span>" +
+      "<span>actual outcome: <b>" + (p.outcome === "bad" ? "defaulted" : "repaid") + "</b></span>" +
+      "<span>held out in fold " + (mm.fold + 1) + "</span>" +
+      "<span>" + otherTxt + "</span>";
+
+    var methods = D.methods[model], ref = R(mm, REF[model]);
+    var tops = {};
+    $("reasons").innerHTML = methods.map(function (m) {
+      var r = R(mm, m);
+      tops[m] = r;
+      var isRef = m === REF[model];
+      var items = r.map(function (j) {
+        var diff = !isRef && ref.indexOf(j) < 0;
+        return "<li" + (diff ? " class='diff'" : "") + ">" + esc(D.attributes[j]) +
+          " <span class='v'>(" + esc(p.values[j]) + ")</span></li>";
+      }).join("");
+      return "<div class='rcard'><h3>" + LABEL[m] + "</h3>" +
+        "<div class='ref'>" + (isRef ? "reference" : "") + "</div>" +
+        "<ol>" + items + "</ol>" +
+        (isRef ? "" : "<div class='jac'>Jaccard with reference: " + jaccard(r, ref).toFixed(2) + "</div>") +
+        "</div>";
+    }).join("");
+
+    var max = {};
+    methods.forEach(function (m) {
+      max[m] = Math.max.apply(null, mm.attr[m].map(Math.abs)) || 1;
+    });
+    var head = "<tr><th>attribute</th><th>value</th>" + methods.map(function (m) {
+      return "<th>" + LABEL[m] + "</th>";
+    }).join("") + "</tr>";
+    var order = D.attributes.map(function (a, j) { return j; });
+    var refA = mm.attr[REF[model]];
+    order.sort(function (a, b) { return refA[b] - refA[a]; });
+    var body = order.map(function (j) {
+      return "<tr><td>" + esc(D.attributes[j]) + "</td><td class='val'>" + esc(p.values[j]) + "</td>" +
+        methods.map(function (m) {
+          var v = mm.attr[m][j], w = Math.abs(v) / max[m] * 50;
+          var top = tops[m].indexOf(j) >= 0 ? " top" : "";
+          return "<td class='bar' title='" + LABEL[m] + ": " + (v >= 0 ? "+" : "") + v.toFixed(4) + "'>" +
+            "<div class='barwrap" + top + "'><span class='" + (v >= 0 ? "p" : "n") + "' style='width:" + w.toFixed(1) + "%'></span></div></td>";
+        }).join("") + "</tr>";
+    }).join("");
+    $("attr").innerHTML = "<thead>" + head + "</thead><tbody>" + body + "</tbody>";
+
+    if (methods.indexOf(letterMethod) < 0) letterMethod = REF[model];
+    $("letter-pick").innerHTML = methods.map(function (m) {
+      return "<button type='button' data-m='" + m + "' aria-pressed='" + (m === letterMethod) + "'>" + LABEL[m] + "</button>";
+    }).join("");
+    var lr = tops[letterMethod];
+    $("letter").innerHTML =
+      "<div class='stamp'>Statement of credit denial, applicant " + row + "</div>" +
+      "<p>We are unable to approve your application for a loan of " + esc(p.values[4]) + " over " + esc(p.values[1]) + ".</p>" +
+      "<p>The principal reasons for our decision are:</p><ol>" +
+      lr.map(function (j) { return "<li>" + esc(D.attributes[j]) + ": " + esc(p.values[j]) + "</li>"; }).join("") +
+      "</ol><p class='small'>Reasons generated by " + LABEL[letterMethod] + " on the " +
+      (model === "gbm" ? "LightGBM" : "logistic regression") + " model.</p>";
+
+    renderStats();
+  }
+
+  var statsCache = {};
+  function renderStats() {
+    if (!statsCache[model]) {
+      var ps = D.applicants.filter(function (p) { return p.models[model]; });
+      var n = ps.length, first = 0, jac = 0, fw = 0, fwRef = 0;
+      // the rare-category effect from E2/E3: foreign worker on the logit, other debtors on the GBM
+      var rare = model === "logit" ? "foreign worker" : "other debtors";
+      var fwIdx = D.attributes.indexOf(rare);
+      ps.forEach(function (p) {
+        var mp = p.models[model], r = R(mp, REF[model]), l = R(mp, "lime");
+        if (r[0] !== l[0]) first++;
+        jac += jaccard(r, l);
+        if (l.indexOf(fwIdx) >= 0) fw++;
+        if (r.indexOf(fwIdx) >= 0) fwRef++;
+      });
+      statsCache[model] = { rare: rare, n: n, first: first / n, jac: jac / n, fw: fw / n, fwRef: fwRef / n };
+    }
+    var s = statsCache[model], refName = LABEL[REF[model]];
+    $("stats").innerHTML =
+      "<div class='stat'><div class='big'>" + s.n + "</div><div class='lbl'>declined applicants, out of 1000</div></div>" +
+      "<div class='stat'><div class='big'>" + Math.round(s.first * 100) + "%</div><div class='lbl'>get a different first reason from LIME than from " + refName + "</div></div>" +
+      "<div class='stat'><div class='big'>" + Math.round(s.fw * 100) + "% vs " + Math.round(s.fwRef * 100) + "%</div><div class='lbl'>have \"" + s.rare + "\" among the four reasons, LIME vs " + refName + "</div></div>";
+  }
+
+  function readHash() {
+    var m = location.hash.match(/^#(\d+)(?:\/(gbm|logit))?$/);
+    if (!m) return;
+    var r = +m[1];
+    if (m[2]) model = m[2];
+    if (byRow[r]) {
+      row = r;
+      if (!byRow[r].models[model]) model = model === "gbm" ? "logit" : "gbm";
+    }
+  }
+
+  function bind() {
+    $("m-gbm").onclick = function () { model = "gbm"; render(); };
+    $("m-logit").onclick = function () { model = "logit"; render(); };
+    $("pick").onchange = function () { row = +this.value; render(); };
+    $("prev").onclick = function () { step(-1); };
+    $("next").onclick = function () { step(1); };
+    $("rand").onclick = function () {
+      var list = rowsForView();
+      row = list[Math.floor(Math.random() * list.length)].row;
+      render();
+    };
+    $("only-diff").onchange = render;
+    $("letter-pick").onclick = function (e) {
+      var m = e.target.getAttribute("data-m");
+      if (m) { letterMethod = m; render(); }
+    };
+    window.addEventListener("hashchange", function () { readHash(); render(); });
+  }
+
+  fetch("data/applicants.json")
+    .then(function (r) { return r.json(); })
+    .then(function (d) {
+      D = d;
+      d.applicants.forEach(function (p) { byRow[p.row] = p; });
+      row = 44;
+      readHash();
+      bind();
+      render();
+    })
+    .catch(function () {
+      $("status").textContent = "Could not load data/applicants.json.";
+    });
+})();
+</script>
+</body>
+</html>

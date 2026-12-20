@@ -2,6 +2,8 @@
 
 ![tests](https://github.com/Aranya2801/Interpretable-Machine-Learning-for-Credit-Risk-Assessment-using-SHAP-and-LIME/actions/workflows/tests.yml/badge.svg)
 
+Demo: [pick a declined applicant and compare the reasons each explainer gives](https://aranya2801.github.io/Interpretable-Machine-Learning-for-Credit-Risk-Assessment-using-SHAP-and-LIME/) (GitHub Pages, static, built from the E3 attributions).
+
 When a lender turns down a loan application in the US, the applicant has to be told the principal reasons (ECOA / Regulation B, and FCRA when a credit score is involved). With a scorecard those reasons fall straight out of the points table. With a gradient boosted model, people reach for SHAP or LIME, take the top few features and put them in the letter.
 
 This repo checks whether that is a sound thing to do. It uses the German Credit data (1000 applicants, 20 attributes) and asks:
@@ -240,6 +242,7 @@ python e4_seed_stability.py  # ~25 min
 python e5_retrain_churn.py   # ~1 min
 python e6_deletion.py        # ~6 min
 python e7_age.py             # <1 min
+python export_demo.py        # writes docs/data/applicants.json for the demo page
 ```
 
 Times are on a 2-core machine. Results were produced with the versions in `requirements.txt`.
@@ -248,6 +251,7 @@ Times are on a 2-core machine. Results were produced with the versions in `requi
 creditxai/      data loading, models, explainers, agreement metrics, CLI
 experiments/    one script per experiment, plus common.py
 results/        tables (.csv and .md) and figures for every experiment
+docs/           the demo page served on GitHub Pages
 tests/          pytest suite (exactness of SHAP, LIME seeding, metrics, data)
 data/           german.data and notes on it
 ```
